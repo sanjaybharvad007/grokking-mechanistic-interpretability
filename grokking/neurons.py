@@ -56,3 +56,35 @@ def neuron_summary(grid: torch.Tensor, key_frequencies: list[int], clean_thresho
         "best_frequency": best_freq.tolist(),
         "best_share": [round(float(s), 4) for s in best_share],
     }
+
+
+def key_span_shares(grid: torch.Tensor, key_frequencies: list[int]) -> torch.Tensor:
+    """``[m]`` share of each unit's variance in terms whose a- and b-frequency are both key (or constant).
+
+    Weaker than being single-frequency: a unit may mix several key
+    frequencies and still score 1. It asks only whether the unit lives in the
+    subspace the circuit uses.
+    """
+    n = grid.shape[0]
+    coeffs = fourier_2d(grid) ** 2
+    freq = row_frequencies(n)
+    rows = torch.isin(freq, torch.tensor([0] + list(key_frequencies)))
+    total = coeffs.sum(dim=(0, 1)) - coeffs[0, 0]
+    inside = coeffs[rows][:, rows].sum(dim=(0, 1)) - coeffs[0, 0]
+    return inside / total.clamp(min=1e-30)
+
+
+def sum_dependence(grid: torch.Tensor, sign_b: int = 1) -> torch.Tensor:
+    """``[m]`` share of each unit's variance explained by ``a + sign*b mod n`` alone.
+
+    1 means the unit is a function of the answer only (it no longer knows the
+    individual inputs); 0 means the answer tells you nothing about it.
+    """
+    n = grid.shape[0]
+    i = torch.arange(n)
+    s = ((i[:, None] + sign_b * i[None, :]) % n).reshape(-1)
+    flat = grid.reshape(n * n, -1).double()
+    centred = flat - flat.mean(dim=0)
+    sums = torch.zeros(n, flat.shape[1], dtype=torch.float64).index_add_(0, s, centred)
+    between = (sums / n) ** 2 * n                     # n inputs share each value of the sum
+    return between.sum(dim=0) / centred.pow(2).sum(dim=0).clamp(min=1e-30)
