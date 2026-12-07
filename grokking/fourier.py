@@ -61,3 +61,23 @@ def fourier_2d(grid: torch.Tensor) -> torch.Tensor:
     """Change both leading axes of ``grid [n, n, ...]`` to the Fourier basis."""
     basis = fourier_basis(grid.shape[0])
     return torch.einsum("fa,gb,ab...->fg...", basis, basis, grid.double())
+
+
+def primitive_root(p: int) -> int:
+    """Smallest generator of the multiplicative group mod a prime p."""
+    order = p - 1
+    factors = {q for q in range(2, order + 1) if order % q == 0 and all(q % d for d in range(2, int(q ** 0.5) + 1))}
+    for g in range(2, p):
+        if all(pow(g, order // q, p) != 1 for q in factors):
+            return g
+    raise ValueError(f"{p} has no primitive root (is it prime?)")
+
+
+def discrete_log_tokens(p: int) -> torch.Tensor:
+    """``tokens[i] = g^i mod p`` for i = 0 .. p-2: the non-zero residues in order of their discrete log.
+
+    Multiplication mod p on non-zero residues is addition of these exponents
+    mod p-1, so in this ordering a multiplicative task becomes an additive one.
+    """
+    g = primitive_root(p)
+    return torch.tensor([pow(g, i, p) for i in range(p - 1)])
