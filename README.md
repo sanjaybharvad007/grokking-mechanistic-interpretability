@@ -353,3 +353,225 @@ The autoencoder reconstructs the activations well and its features are less inte
 A plausible reason: a sparsity penalty rewards features that are active on few inputs. A cosine over the input grid is active on half of them. The neurons are already aligned with the model's own basis, and that basis is dense, so a method that searches for sparse features moves away from it. This is one small model and two penalty settings, trained for 400 steps each; it shows that sparse features and mechanistically meaningful features can come apart, not that they generally do.
 
 ---
+
+## 5. What did not work
+
+Kept here because the failed attempts shaped the final design. The full log is in [`docs/EXPERIMENT_LOG.md`](docs/EXPERIMENT_LOG.md).
+
+- **p = 59 with 30% of the data** did not generalise in 6,000 steps. The first prototype used these settings and produced a model that only memorised. The fix was more data, not more steps.
+- **Grokking time is not reproducible across thread counts.** The same seed generalised at different steps depending on how many CPU threads PyTorch used, because floating-point summation order changes and training near the transition is sensitive to it. Every run and every test now uses one thread.
+- **The first test fixture was flaky.** A small model for the test suite generalised on some runs and not others. It now uses 90% of the data and weight decay 2.0, where the outcome is stable, and the thresholds in tests that depend on it are deliberately loose.
+- **A probe for one input** was expected to score near 1 after attention. It scored 0.48. That was a wrong expectation, not a bug: the model keeps `cos(wa) + cos(wb)` and discards the difference. The probe suite was extended with the symmetric target, which scores 0.99.
+- **The sparse-autoencoder test** was first written to assert that features are single-frequency. It failed for every setting tried. The assertion was wrong, the result became §4.11, and two weaker measures (key-subspace share and sum-dependence) were added to describe what the features are instead.
+- **Subtraction** was expected to behave like addition. It did not finish (§4.10).
+- **The explorer's first headline** claimed that half of the embedding norm was in the key frequencies well before generalisation. The data says that happens at step 1,023, after generalisation. The headline now uses the logit measure, which does lead.
+
+---
+
+## 6. Limitations
+
+- **One small model on one family of toy tasks.** Nothing here shows that the method scales to larger models or to tasks without known algebraic structure. The analysis depends on knowing the right basis in advance.
+- **Small modulus.** `p = 67` rather than the 113 used by Nanda et al., with more of the table in the training set. The delay between memorising and generalising is correspondingly shorter (roughly 8× here, against hundreds of times in the original).
+- **Few seeds.** Five for the baseline, one for every sweep setting and every other operation. The sweep tables show single runs. The seed-to-seed spread in §4.8 (975 to 1,650 steps) is a guide to how far to trust them.
+- **25-step resolution** on memorisation and generalisation times.
+- **Step budget.** "Never" always means "not within 6,000 steps".
+- **The clock account is 97.5% of the logit variance, not 100%.** The remainder was not analysed. Neither was the 0.36 probe score after attention (§4.5), nor the 37% of neurons that are not single-frequency.
+- **The attention layer is described, not reverse-engineered.** The measurements show that heads attend evenly to both inputs and that no single head is essential. How the query-key and output-value circuits produce that is not worked out.
+- **Thresholds are choices.** A key frequency holds at least 5% of the norm; a clean neuron puts at least 85% on one frequency. Both follow the original paper's conventions. Other values would change the counts.
+- **The sparse-autoencoder comparison is shallow**: two settings, short training, no dictionary-size sweep.
+
+---
+
+## 7. Reproducing
+
+Requirements: Python 3.10 or later, PyTorch, matplotlib, pytest. No GPU.
+
+```bash
+pip install -r requirements.txt
+
+python -m grokking all        # train 16 runs, run 10 experiments, write figures and tables
+python -m grokking list       # outcomes of every run
+```
+
+`all` takes about 40 minutes on two cores. Each stage can be run alone, and training is cached per run:
+
+```bash
+python -m grokking train                        # all 16 runs
+python -m grokking train --only seeds           # one sweep
+python -m grokking analyze                      # all ten experiments (72 s)
+python -m grokking analyze --only sae probes    # some of them
+python -m grokking report                       # figures, tables.md, summary.json, explorer data
+```
+
+**Checking the published numbers without training.** The baseline model's weights are committed (`results/main_model.pt`, 863 KB). This re-derives the headline measurements from them and compares with `results/summary.json`:
+
+```bash
+python scripts/inspect_model.py
+```
+
+```
+ok  key_frequencies                    [4, 15, 16, 22]
+ok  key_share                          0.8837
+ok  test_accuracy                      1.0000
+ok  logit_variance_explained           0.9749
+ok  clean_neuron_fraction              0.6270
+ok  accuracy_without_key_frequencies   0.0147
+```
+
+**Expect small differences if you retrain.** Runs are seeded and single-threaded, but results across machines, BLAS builds and PyTorch versions are not bit-identical, and training near the transition amplifies small differences. The step at which a run generalises may move, and a different set of key frequencies may be chosen. The qualitative results should not change. More detail is in [`docs/REPRODUCING.md`](docs/REPRODUCING.md).
+
+**Docker.** `docker build -t grokking . && docker run --rm -v "$PWD/results:/work/results" grokking`. The Dockerfile was written for this repository and has not been built; the environment it was developed in has no Docker daemon.
+
+---
+
+## 8. Repository layout
+
+```
+grokking/
+  tasks.py            modular-arithmetic datasets and train/held-out splits
+  hooks.py            hook points: cache or overwrite any activation in a forward pass
+  model.py            one-layer transformer with a hook on every intermediate value
+  train.py            full-batch training, snapshots, memorise/generalise detection
+  registry.py         the 16 runs, grouped into sweeps that each vary one setting
+  runner.py           parallel, cached execution of the registry
+  store.py            SQLite store for runs and measurements
+  fourier.py          Fourier bases on cyclic groups, 2-D transforms, discrete logs
+  views.py            a group-structured view of the token set (additive or discrete-log)
+  spectrum.py         embedding spectrum, key frequencies, Gini
+  neurons.py          per-neuron frequency attribution, key-subspace share, sum-dependence
+  logits.py           clock directions and projection of logits onto them
+  algorithm.py        the closed-form clock model and its fidelity to the network
+  progress.py         restricted and excluded loss over training snapshots
+  interventions.py    frequency ablations, head mean-ablation, activation patching
+  probes.py           ridge probes for input, symmetric and sum targets
+  sae.py              sparse autoencoder and analysis of its features
+  stats.py            bootstrap confidence intervals
+  experiments/        the ten experiments, E1–E10
+  report/             figures, tables and explorer export
+  cli.py              python -m grokking {train,analyze,report,all,list}
+tests/                67 tests
+scripts/
+  inspect_model.py    re-derive headline numbers from the shipped weights
+explorer/             TypeScript page for scrubbing through training
+results/
+  figures/            the nine figures in this README
+  tables.md           every table, generated
+  summary.json        every measurement, machine-readable
+  results.sqlite      the same, queryable
+  main_model.pt       baseline model weights
+docs/
+  METHODS.md          definitions and derivations for every measurement
+  EXPERIMENT_LOG.md   what was tried, in order, including what failed
+  REPRODUCING.md      determinism, timings, how to add a run or an experiment
+```
+
+---
+
+## 9. The library
+
+The analysis code is usable on its own. A short tour:
+
+**Cache every activation in a forward pass.**
+
+```python
+from grokking.train import Run
+
+run = Run.load("runs/main")
+model = run.model()                      # or run.model(epoch=489) for a snapshot
+logits, cache = model.run_with_cache(run.dataset().inputs)
+cache["hook_mlp_post"].shape             # [4489, 512]
+```
+
+**Intervene on one.**
+
+```python
+def zero_head_two(value, name):
+    value[:, 2] = 0
+    return value
+
+logits = model.run_with_hooks(inputs, hooks=[("hook_head_out", zero_head_two)])
+```
+
+**Find the key frequencies and test the clock formula.**
+
+```python
+from grokking.views import view_for, logit_grid
+from grokking.spectrum import spectrum_summary
+from grokking.algorithm import fidelity
+
+view = view_for("add", 67)
+keys = spectrum_summary(model.W_E.detach(), view)["key_frequencies"]     # [16, 22, 4, 15]
+fidelity(logit_grid(model, view), view, keys)["variance_explained"]      # 0.975
+```
+
+**Analyse a multiplication model in the right basis.**
+
+```python
+view = view_for("mul", 67)               # tokens reordered by discrete log; group order 66
+```
+
+Every analysis function takes a view, so nothing downstream needs to know which operation the model was trained on.
+
+**Query results.**
+
+```python
+from grokking.store import Store
+
+store = Store("results/results.sqlite")
+store.get("interventions", "main", "frequencies")["remove_all_key"]["acc"]   # 0.0147
+store.query("SELECT run, value FROM measurements WHERE experiment = 'seeds' AND key = 'grok_epoch'")
+```
+
+**Design decisions** worth knowing about:
+
+- *One variable per sweep.* Each group in `registry.py` differs from the baseline in exactly one setting, and the baseline is included in every sweep's table.
+- *Experiments write to a store and figures read from it.* No figure computes anything. Re-drawing a plot never re-runs an experiment, and a number in a table cannot differ from the number in a figure.
+- *Cached training refuses stale configs.* If a run directory exists with a different configuration, the runner raises an error; it does not reuse it and does not overwrite it.
+- *Float64 for analysis.* Losses fall to 10⁻⁸; float32 cross-entropy bottoms out near 10⁻⁷ and would flatten the curves in §4.7.
+
+Derivations and exact definitions are in [`docs/METHODS.md`](docs/METHODS.md).
+
+---
+
+## 10. Interactive explorer
+
+A single page that plots the loss curves beside the embedding spectrum, with a slider over the 60 training snapshots. Dragging it through the plateau shows four bars rising out of a flat spectrum while the held-out curve barely moves.
+
+```bash
+make explorer        # builds, copies results/explorer_data.json, serves on http://localhost:8000
+```
+
+Written in TypeScript with no runtime dependencies. All numbers are read from the exported JSON; the page computes only layout. The pure functions it uses (phase classification, Gini, scales, data validation) are tested under Node.
+
+---
+
+## 11. Testing
+
+```bash
+make test             # 67 Python tests, about one minute
+make explorer-test    # 10 TypeScript tests
+make lint             # pyflakes
+```
+
+The Python suite trains a small model (`p = 31`) once per session and checks the analysis on it, then runs the whole pipeline end to end on miniature versions of all five sweeps. Analysis functions are also tested on synthetic inputs with known answers: a hand-built embedding with two frequencies must report those two; a logit tensor built from two clocks must be attributed to them exactly; removing a set of frequencies from an embedding must leave every other frequency untouched; a function of `a + b` must score 1.0 on sum-dependence and a function of `a` alone must score 0.
+
+Two tests tie the committed artefacts together: the shipped weights must reproduce the published measurements to four decimal places, and every figure in `results/figures/` must appear in this README.
+
+Continuous integration (`.github/workflows/ci.yml`) runs lint and both suites on every push.
+
+---
+
+## 12. References
+
+- Power, Burda, Edwards, Babuschkin, Misra. *Grokking: Generalization Beyond Overfitting on Small Algorithmic Datasets.* 2022. [arXiv:2201.02177](https://arxiv.org/abs/2201.02177)
+- Nanda, Chan, Lieberum, Smith, Steinhardt. *Progress Measures for Grokking via Mechanistic Interpretability.* ICLR 2023. [arXiv:2301.05217](https://arxiv.org/abs/2301.05217)
+- Zhong, Liu, Tegmark, Andreas. *The Clock and the Pizza: Two Stories in Mechanistic Explanation of Neural Networks.* NeurIPS 2023. [arXiv:2306.17844](https://arxiv.org/abs/2306.17844)
+- Chughtai, Chan, Nanda. *A Toy Model of Universality: Reverse Engineering How Networks Learn Group Operations.* ICML 2023. [arXiv:2302.03025](https://arxiv.org/abs/2302.03025)
+- Bricken et al. *Towards Monosemanticity: Decomposing Language Models With Dictionary Learning.* 2023.
+- Elhage et al. *A Mathematical Framework for Transformer Circuits.* 2021.
+
+The hook interface follows the conventions of Neel Nanda's TransformerLens; no code from it is used.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
