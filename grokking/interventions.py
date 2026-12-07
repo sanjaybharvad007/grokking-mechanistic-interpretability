@@ -124,3 +124,24 @@ def head_ablations(model: HookedModule, view: GroupView, mask: torch.Tensor | No
     loss, acc = grid_loss(logits[:, view.tokens].reshape(view.n, view.n, view.n), view, mask)
     out["all_heads"] = {"loss": loss, "acc": acc}
     return out
+
+
+@torch.no_grad()
+def activation_patch(model: HookedModule, clean: torch.Tensor, corrupt: torch.Tensor, hook: str,
+                     index: int | None = None) -> torch.Tensor:
+    """Logits on ``corrupt`` inputs with the activation at ``hook`` copied from the ``clean`` run.
+
+    If patching an activation makes the model answer as it would on the clean
+    input, that activation carries the information that distinguishes the two.
+    """
+    _, cache = model.run_with_cache(clean, names=[hook])
+    source = cache[hook]
+
+    def patch(act: torch.Tensor, name: str) -> torch.Tensor:
+        if index is None:
+            return source
+        out = act.clone()
+        out[:, index] = source[:, index]
+        return out
+
+    return model.run_with_hooks(corrupt, hooks=[(hook, patch)])
