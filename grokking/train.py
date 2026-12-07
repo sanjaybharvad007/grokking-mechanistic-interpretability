@@ -151,3 +151,39 @@ def train(cfg: RunConfig, out_dir: str | Path | None = None, quiet: bool = True)
         torch.save(snapshots, out / "snapshots.pt")
         torch.save(model.state_dict(), out / "final.pt")
     return result
+
+
+@dataclass
+class Run:
+    """A finished training run loaded from disk."""
+
+    config: RunConfig
+    history: dict
+    summary: dict
+    path: Path
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Run":
+        path = Path(path)
+        saved = json.loads((path / "history.json").read_text())
+        return cls(RunConfig.from_dict(json.loads((path / "config.json").read_text())), saved["history"],
+                   saved["summary"], path)
+
+    def dataset(self) -> Dataset:
+        return make_dataset(self.config.task)
+
+    def model(self, epoch: int | None = None) -> Transformer:
+        """The final model, or the snapshot taken at ``epoch``."""
+        model = Transformer(self.config.model)
+        if epoch is None:
+            state = torch.load(self.path / "final.pt", weights_only=True)
+        else:
+            by_epoch = dict(torch.load(self.path / "snapshots.pt", weights_only=True))
+            if epoch not in by_epoch:
+                raise KeyError(f"no snapshot at epoch {epoch}; available: {sorted(by_epoch)}")
+            state = by_epoch[epoch]
+        model.load_state_dict(state)
+        return model.eval()
+
+    def snapshot_epochs(self) -> list[int]:
+        return [epoch for epoch, _ in torch.load(self.path / "snapshots.pt", weights_only=True)]
