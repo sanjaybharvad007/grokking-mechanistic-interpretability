@@ -1,0 +1,27 @@
+{
+  "name": "main",
+  "task": {
+    "p": 67,
+    "operation": "add",
+    "train_fraction": 0.5,
+    "seed": 0
+  },
+  "model": {
+    "p": 67,
+    "d_model": 128,
+    "n_heads": 4,
+    "d_mlp": 512,
+    "seed": 0
+  },
+  "train": {
+    "epochs": 6000,
+    "lr": 0.001,
+    "weight_decay": 1.0,
+    "beta1": 0.9,
+    "beta2": 0.98,
+    "eval_every": 25,
+    "n_snapshots": 60,
+    "stop_after_grok": 1500,
+    "grok_threshold": 0.99
+  }
+}
