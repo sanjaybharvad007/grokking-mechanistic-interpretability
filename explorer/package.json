@@ -1,0 +1,16 @@
+{
+  "name": "grokking-explorer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scrub through training and watch the Fourier circuit form before the test loss moves",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test dist/test/*.test.js",
+    "data": "cp ../results/explorer_data.json data.json"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
