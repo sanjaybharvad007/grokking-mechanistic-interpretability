@@ -91,3 +91,36 @@ def frequency_ablations(model: HookedModule, view: GroupView, key_frequencies: l
         "acc_mean": float(sum(accs) / max(len(accs), 1)), "acc_min": float(min(accs, default=0.0)),
     }
     return out
+
+
+def mean_ablation_hook(mean: torch.Tensor, index: int | None = None):
+    """Hook that replaces an activation (or one slice along axis 1) by its dataset mean."""
+    def hook(act: torch.Tensor, name: str) -> torch.Tensor:
+        out = act.clone()
+        if index is None:
+            out[:] = mean
+        else:
+            out[:, index] = mean[index]
+        return out
+    return hook
+
+
+@torch.no_grad()
+def head_ablations(model: HookedModule, view: GroupView, mask: torch.Tensor | None = None) -> dict:
+    """Effect of mean-ablating each attention head, and where each head attends."""
+    inputs = view.inputs(model.cfg.p)
+    head_out = activation_grid(model, view, "hook_head_out").reshape(-1, model.cfg.n_heads, model.cfg.d_model)
+    pattern = activation_grid(model, view, "hook_attn_pattern").reshape(-1, model.cfg.n_heads, 3)
+    mean = head_out.mean(dim=0)
+    out = {"baseline": evaluate(model, view, mask), "heads": {}}
+    for h in range(model.cfg.n_heads):
+        logits = model.run_with_hooks(inputs, hooks=[("hook_head_out", mean_ablation_hook(mean, h))])
+        grid = logits[:, view.tokens].reshape(view.n, view.n, view.n)
+        loss, acc = grid_loss(grid, view, mask)
+        attention = pattern[:, h].mean(dim=0)
+        out["heads"][str(h)] = {"loss": loss, "acc": acc, "attention_to_a": float(attention[0]),
+                                "attention_to_b": float(attention[1]), "attention_to_eq": float(attention[2])}
+    logits = model.run_with_hooks(inputs, hooks=[("hook_head_out", mean_ablation_hook(mean))])
+    loss, acc = grid_loss(logits[:, view.tokens].reshape(view.n, view.n, view.n), view, mask)
+    out["all_heads"] = {"loss": loss, "acc": acc}
+    return out
